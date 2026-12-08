@@ -8,7 +8,19 @@
 - **仅监听本机**：强制绑定 `127.0.0.1`（默认端口 `19876`）。
 - **Token 鉴权**：除 `/health` 外，所有接口校验 `Authorization: Bearer <token>`（首次启动自动生成 32 位随机 Token）。
 - **域名白名单**：仅放行 `bilibili.com`、`*.bilibili.com` 与 `b23.tv`，参数列表调用 `yt-dlp`，无 shell 注入风险。
-- **Cookie 自动回退**：默认免 `sudo` 尝试读取 Chrome Cookies；若遇到系统 Keychain 权限报错，自动回退到 `cookies_file`（如有）或无 Cookie 模式。
+- **Cookie 自动回退**：若配置了 `cookies_file`（推荐，可通过 `export-bili-cookies.sh` 仅导出 B 站域名 Cookie）会优先使用；否则尝试读取浏览器 Cookies，遇到 macOS `launchd` 后台 Keychain 权限限制时自动回退至无 Cookie 模式。
+
+---
+
+## 为什么推荐导出 B 站专用 Cookie（获取 4K / 高码率流）
+
+macOS 的 `launchd` 后台守护进程默认无法直接解密 `Chrome Safe Storage` Keychain；若不导出 Cookie，服务会回退到无登录态模式，导致 B 站最高只下发 1080P。
+
+运行下方脚本会在**内存中**读取浏览器登录态并**仅保存 `bilibili.com` / `b23.tv` 域名的 Cookie** 到 `~/.config/bili-dlv-server/cookies.txt`（权限 `600`，半年左右过期后重新运行一次即可）：
+
+```bash
+bash extras/server/export-bili-cookies.sh chrome
+```
 
 ---
 

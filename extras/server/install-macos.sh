@@ -39,6 +39,7 @@ defaults = {
     "output_dir": "~/Movies",
     "cookies_browser": "chrome",
     "cookies_file": "",
+    "format": "",
     "max_workers": 2,
     "yt_dlp_path": "",
     "ffmpeg_dir": "",
@@ -53,6 +54,12 @@ with config_path.open("w", encoding="utf-8") as f:
     json.dump(data, f, ensure_ascii=False, indent=2)
 os.chmod(config_path, 0o600)
 PYEOF
+
+COOKIES_FILE="$CONFIG_DIR/cookies.txt"
+if [[ ! -f "$COOKIES_FILE" && -x "$SCRIPT_DIR/export-bili-cookies.sh" ]]; then
+  echo "正在导出仅限 B 站的登录态 Cookie（用于后台获取 4K/高码率流）..."
+  "$SCRIPT_DIR/export-bili-cookies.sh" chrome || echo "⚠️ 自动导出 B 站 Cookie 失败，可稍后手动运行 bash $SCRIPT_DIR/export-bili-cookies.sh"
+fi
 
 cat > "$PLIST_FILE" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>

@@ -32,6 +32,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "output_dir": "~/Movies",
     "cookies_browser": "chrome",
     "cookies_file": "",
+    "format": "",
     "max_workers": 2,
     "yt_dlp_path": "",
     "ffmpeg_dir": "",
@@ -238,6 +239,10 @@ class DownloadManager:
         if ffmpeg_dir:
             cmd.extend(["--ffmpeg-location", ffmpeg_dir])
 
+        fmt = str(self.config.get("format") or "").strip()
+        if fmt:
+            cmd.extend(["-f", fmt])
+
         if cookie_mode == "browser":
             browser = str(self.config.get("cookies_browser") or "").strip()
             if browser:
@@ -336,11 +341,11 @@ class DownloadManager:
         self._update_task(task_id, status="downloading", stage="准备中", progress=0.0)
 
         modes: list[str] = []
-        if str(self.config.get("cookies_browser") or "").strip():
-            modes.append("browser")
         cfile = str(self.config.get("cookies_file") or "").strip()
         if cfile and Path(cfile).expanduser().is_file():
             modes.append("file")
+        if str(self.config.get("cookies_browser") or "").strip():
+            modes.append("browser")
         modes.append("none")
 
         last_rc = 1
@@ -350,6 +355,7 @@ class DownloadManager:
         for idx, mode in enumerate(modes):
             if idx > 0:
                 used_fallback_note = f"Cookie 回退至 {mode} 模式"
+                sys.stderr.write(f"[bili-dlv] task={task_id} {used_fallback_note}\n")
                 self._update_task(task_id, stage="重试中", note=used_fallback_note)
 
             cmd = self._build_yt_dlp_cmd(yt_dlp, task["url"], bool(task["subtitles"]), mode)
@@ -358,6 +364,9 @@ class DownloadManager:
                 break
             if not COOKIE_ERR_RE.search(last_output):
                 break
+            err_hint = next((ln for ln in reversed(last_output.splitlines()) if COOKIE_ERR_RE.search(ln)), "")
+            if err_hint:
+                sys.stderr.write(f"[bili-dlv] task={task_id} cookie error ({mode}): {err_hint[:200]}\n")
 
         latest = self.get_task(task_id) or task
         label = latest.get("filename") or latest["url"]
@@ -414,6 +423,8 @@ def make_handler(manager: DownloadManager, config: dict[str, Any]) -> type[BaseH
         def do_GET(self) -> None:
             path = urlparse(self.path).path
             if path == "/health":
+                cfile = str(config.get("cookies_file") or "").strip()
+                has_cookies_file = bool(cfile and Path(cfile).expanduser().is_file())
                 self._send_json(
                     200,
                     {
@@ -421,6 +432,7 @@ def make_handler(manager: DownloadManager, config: dict[str, Any]) -> type[BaseH
                         "version": VERSION,
                         "yt_dlp": resolve_yt_dlp(config) is not None,
                         "ffmpeg": resolve_ffmpeg_dir(config) is not None,
+                        "cookies_file": has_cookies_file,
                     },
                 )
                 return
