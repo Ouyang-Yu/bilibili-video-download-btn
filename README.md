@@ -14,6 +14,7 @@
 
 1. 安装浏览器脚本管理器（推荐 [Tampermonkey](https://www.tampermonkey.net/) 或 [Violentmonkey](https://violentmonkey.github.io/)）。
 2. 选择以下任一方式安装：
+   - **Greasy Fork 安装（推荐）**：👉 **[前往 Greasy Fork 安装脚本](https://greasyfork.org/zh-CN/scripts/609707)**
    - **GitHub Raw 安装**：👉 **[点击安装 bilibili-video-download-btn.user.js](https://raw.githubusercontent.com/Ouyang-Yu/bilibili-video-download-btn/main/bilibili-video-download-btn.user.js)**
 
 ## 使用与设置
