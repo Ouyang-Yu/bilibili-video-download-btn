@@ -1,11 +1,11 @@
 // ==UserScript==
-// @name         B站视频下载按钮（复制命令 / 本地协议唤起）
-// @name:en      Bilibili Video Download Button (Copy Command / Local Protocol)
+// @name         B站视频下载按钮（复制命令 / 本地服务 / 协议唤起）
+// @name:en      Bilibili Video Download Button (Copy / Local HTTP / Protocol)
 // @namespace    https://github.com/Ouyang-Yu/bilibili-video-download-btn
-// @version      1.0.0
+// @version      1.1.0
 // @author       Ouyang-Yu
-// @description  在B站视频工具栏点赞左侧添加下载按钮，自动清洗追踪参数（保留分P）并复制下载命令（内置 yt-dlp / BBDown / dlv 模板，支持自定义），可选启用本地协议（如 bili-dlv://）一键唤起下载。
-// @description:en Adds a download button next to the Like button on Bilibili video pages. Cleans tracking params (preserves ?p=), copies customizable download commands (yt-dlp / BBDown / dlv), and optionally triggers a local protocol handler.
+// @description  在B站视频工具栏点赞左侧添加下载按钮：自动清洗追踪参数（保留分P），支持复制 yt-dlp / BBDown / dlv 命令、推送至本地轻量 HTTP 下载服务（按钮实时显示进度、可选连带下载 CC/AI 字幕），以及可选本地协议唤起。
+// @description:en Adds a download button next to the Like button on Bilibili video pages. Cleans tracking params (preserves ?p=), copies customizable commands, pushes to a local HTTP download server with live progress & optional CC subtitles, or triggers a local protocol handler.
 // @license      MIT
 // @icon         https://www.bilibili.com/favicon.ico
 // @homepageURL  https://github.com/Ouyang-Yu/bilibili-video-download-btn
@@ -19,6 +19,9 @@
 // @grant        GM_registerMenuCommand
 // @grant        GM_unregisterMenuCommand
 // @grant        GM_addStyle
+// @grant        GM_xmlhttpRequest
+// @connect      127.0.0.1
+// @connect      localhost
 // @run-at       document-idle
 // @noframes
 // ==/UserScript==
@@ -44,7 +47,11 @@
     customTemplate: 'yt-dlp "{url}"',
     cleanUrl: true,
     protocolEnabled: false,
-    protocolScheme: 'bili-dlv://'
+    protocolScheme: 'bili-dlv://',
+    httpEnabled: false,
+    httpEndpoint: 'http://127.0.0.1:19876',
+    httpToken: '',
+    downloadSubtitles: false
   };
 
   const FORBIDDEN_SCHEMES = new Set([
@@ -58,7 +65,35 @@
   let menuIds = [];
   let resetTimer = null;
   let mountTimer = null;
+  let pollTimer = null;
+  let activePollRunId = 0;
+  let lastKnownHref = window.location.href;
   let historyHooked = false;
+
+  function isValidProtocolScheme(scheme) {
+    if (typeof scheme !== 'string') return false;
+    const trimmed = scheme.trim();
+    if (!/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\/$/.test(trimmed)) return false;
+    return !FORBIDDEN_SCHEMES.has(trimmed.toLowerCase());
+  }
+
+  function normalizeHttpEndpoint(endpoint) {
+    if (typeof endpoint !== 'string') return '';
+    return endpoint.trim().replace(/\/+$/, '');
+  }
+
+  function isValidHttpEndpoint(endpoint) {
+    const normalized = normalizeHttpEndpoint(endpoint);
+    if (!normalized) return false;
+    try {
+      const parsed = new URL(normalized);
+      if (parsed.protocol !== 'http:') return false;
+      const host = parsed.hostname.toLowerCase();
+      return host === '127.0.0.1' || host === 'localhost';
+    } catch (_) {
+      return false;
+    }
+  }
 
   function loadConfig() {
     let saved = {};
@@ -93,9 +128,23 @@
 
     merged.cleanUrl = Boolean(merged.cleanUrl);
     merged.protocolEnabled = Boolean(merged.protocolEnabled);
+    merged.httpEnabled = Boolean(merged.httpEnabled);
+    merged.downloadSubtitles = Boolean(merged.downloadSubtitles);
 
     if (!isValidProtocolScheme(merged.protocolScheme)) {
       merged.protocolScheme = DEFAULT_CONFIG.protocolScheme;
+    }
+
+    if (!isValidHttpEndpoint(merged.httpEndpoint)) {
+      merged.httpEndpoint = DEFAULT_CONFIG.httpEndpoint;
+    } else {
+      merged.httpEndpoint = normalizeHttpEndpoint(merged.httpEndpoint);
+    }
+
+    if (typeof merged.httpToken !== 'string') {
+      merged.httpToken = '';
+    } else {
+      merged.httpToken = merged.httpToken.trim();
     }
 
     return merged;
@@ -109,13 +158,6 @@
     } catch (_) {
       // Ignore storage write errors in restricted environments
     }
-  }
-
-  function isValidProtocolScheme(scheme) {
-    if (typeof scheme !== 'string') return false;
-    const trimmed = scheme.trim();
-    if (!/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\/$/.test(trimmed)) return false;
-    return !FORBIDDEN_SCHEMES.has(trimmed.toLowerCase());
   }
 
   function getActiveTemplate(config) {
@@ -220,6 +262,46 @@
     return true;
   }
 
+  function gmRequestJson({ method, url, token, body, timeout = 8000 }) {
+    return new Promise((resolve, reject) => {
+      if (typeof GM_xmlhttpRequest !== 'function') {
+        reject(new Error('GM_xmlhttpRequest_UNAVAILABLE'));
+        return;
+      }
+
+      const headers = { Accept: 'application/json' };
+      if (token) {
+        headers.Authorization = `Bearer ${token}`;
+      }
+      if (body !== undefined) {
+        headers['Content-Type'] = 'application/json';
+      }
+
+      GM_xmlhttpRequest({
+        method,
+        url,
+        headers,
+        data: body !== undefined ? JSON.stringify(body) : undefined,
+        timeout,
+        onload(resp) {
+          let data = null;
+          try {
+            data = resp.responseText ? JSON.parse(resp.responseText) : null;
+          } catch (_) {
+            data = null;
+          }
+          resolve({ status: resp.status, data, raw: resp.responseText });
+        },
+        onerror() {
+          reject(new Error('NETWORK_ERROR'));
+        },
+        ontimeout() {
+          reject(new Error('TIMEOUT'));
+        }
+      });
+    });
+  }
+
   function injectStyle() {
     if (document.getElementById(STYLE_ID)) return;
     const css = `
@@ -247,6 +329,10 @@
         outline: none;
       }
       #${BTN_ID}:hover {
+        color: var(--brand_blue, #00aeec);
+      }
+      #${BTN_ID}.is-loading {
+        opacity: 0.85;
         color: var(--brand_blue, #00aeec);
       }
       #${BTN_ID}.is-success {
@@ -294,8 +380,12 @@
   }
 
   function buildButtonTooltip(config) {
-    const template = getActiveTemplate(config);
     const cleanText = config.cleanUrl ? '清洗追踪参数' : '保留原始参数';
+    if (config.httpEnabled) {
+      const subText = config.downloadSubtitles ? '含CC字幕' : '仅视频';
+      return `点击推送至本地服务下载（${config.httpEndpoint} | ${subText} | ${cleanText}）`;
+    }
+    const template = getActiveTemplate(config);
     const protoText = config.protocolEnabled
       ? `并唤起 ${config.protocolScheme}`
       : '仅复制命令';
@@ -308,25 +398,156 @@
     btn.title = buildButtonTooltip(loadConfig());
   }
 
-  function setButtonFeedback(text, stateClass) {
+  function setButtonState(text, stateClass, autoResetMs = 0, customTitle = '') {
     const btn = document.getElementById(BTN_ID);
     const label = document.getElementById(LABEL_ID);
     if (!btn || !label) return;
 
-    btn.classList.remove('is-success', 'is-error');
+    btn.classList.remove('is-loading', 'is-success', 'is-error');
     if (stateClass) btn.classList.add(stateClass);
     label.textContent = text;
+    if (customTitle) {
+      btn.title = customTitle;
+    }
 
     if (resetTimer) {
       clearTimeout(resetTimer);
       resetTimer = null;
     }
 
-    resetTimer = setTimeout(() => {
-      btn.classList.remove('is-success', 'is-error');
-      label.textContent = DEFAULT_LABEL;
-      resetTimer = null;
-    }, 2000);
+    if (autoResetMs > 0) {
+      resetTimer = setTimeout(() => {
+        btn.classList.remove('is-loading', 'is-success', 'is-error');
+        label.textContent = DEFAULT_LABEL;
+        btn.title = buildButtonTooltip(loadConfig());
+        resetTimer = null;
+      }, autoResetMs);
+    }
+  }
+
+  function stopPolling(resetButton = false) {
+    activePollRunId += 1;
+    if (pollTimer) {
+      clearTimeout(pollTimer);
+      pollTimer = null;
+    }
+    if (resetButton) {
+      setButtonState(DEFAULT_LABEL, '', 0, buildButtonTooltip(loadConfig()));
+    }
+  }
+
+  function formatTaskStageText(task) {
+    if (!task) return '下载中...';
+    if (task.status === 'queued') return '排队中...';
+    if (task.stage === '合并中') return '合并中...';
+    if (task.stage === '下载字幕') return '下载字幕...';
+    if (task.stage === '重试中') return '重试中...';
+    const pct = typeof task.progress === 'number' ? Math.round(task.progress) : 0;
+    if (pct > 0 && pct <= 100) {
+      return `下载 ${pct}%`;
+    }
+    return task.stage || '准备中...';
+  }
+
+  function pollTaskProgress(taskId, config, runId) {
+    if (runId !== activePollRunId) return;
+
+    gmRequestJson({
+      method: 'GET',
+      url: `${config.httpEndpoint}/tasks/${encodeURIComponent(taskId)}`,
+      token: config.httpToken,
+      timeout: 5000
+    })
+      .then(({ status, data }) => {
+        if (runId !== activePollRunId) return;
+        if (status !== 200 || !data || !data.task) {
+          setButtonState('状态查询失败', 'is-error', 3000);
+          return;
+        }
+        const task = data.task;
+        if (task.status === 'completed') {
+          const title = task.filename ? `已完成：${task.filename}` : '下载完成';
+          setButtonState('下载完成 ✓', 'is-success', 3000, title);
+          return;
+        }
+        if (task.status === 'failed') {
+          const errTip = task.error ? `下载失败：${task.error}` : '下载失败';
+          setButtonState('下载失败', 'is-error', 3500, errTip);
+          return;
+        }
+
+        const speedInfo = task.speed ? ` (${task.speed})` : '';
+        const tip = `${task.stage || '下载中'}${speedInfo}${task.filename ? ` - ${task.filename}` : ''}`;
+        setButtonState(formatTaskStageText(task), 'is-loading', 0, tip);
+        pollTimer = setTimeout(() => pollTaskProgress(taskId, config, runId), 1200);
+      })
+      .catch(() => {
+        if (runId !== activePollRunId) return;
+        setButtonState('服务连接中断', 'is-error', 3000);
+      });
+  }
+
+  function fallbackCopyOnHttpFailure(command, labelText) {
+    try {
+      const res = copyToClipboardSync(command);
+      if (res && typeof res.then === 'function') {
+        res
+          .then(() => setButtonState(labelText, 'is-error', 3000))
+          .catch(() => setButtonState('请求失败', 'is-error', 3000));
+      } else {
+        setButtonState(labelText, 'is-error', 3000);
+      }
+    } catch (_) {
+      setButtonState('请求失败', 'is-error', 3000);
+    }
+  }
+
+  function handleHttpDownload(targetUrl, command, config) {
+    if (!config.httpToken) {
+      fallbackCopyOnHttpFailure(command, '请先配置Token(已复制)');
+      return;
+    }
+    if (!isValidHttpEndpoint(config.httpEndpoint)) {
+      fallbackCopyOnHttpFailure(command, '服务地址无效(已复制)');
+      return;
+    }
+
+    stopPolling(false);
+    const runId = activePollRunId;
+    setButtonState('提交中...', 'is-loading', 0);
+
+    gmRequestJson({
+      method: 'POST',
+      url: `${config.httpEndpoint}/download`,
+      token: config.httpToken,
+      body: {
+        url: targetUrl,
+        subtitles: Boolean(config.downloadSubtitles)
+      },
+      timeout: 8000
+    })
+      .then(({ status, data }) => {
+        if (runId !== activePollRunId) return;
+        if (status === 401) {
+          fallbackCopyOnHttpFailure(command, 'Token错误(已复制)');
+          return;
+        }
+        if (status >= 400 || !data || !data.ok || !data.task) {
+          const errMsg = data && data.error ? data.error : `HTTP ${status}`;
+          fallbackCopyOnHttpFailure(command, '提交失败(已复制)');
+          const btn = document.getElementById(BTN_ID);
+          if (btn) btn.title = errMsg;
+          return;
+        }
+
+        const task = data.task;
+        setButtonState(formatTaskStageText(task), 'is-loading', 0);
+        pollTimer = setTimeout(() => pollTaskProgress(task.id, config, runId), 800);
+      })
+      .catch(() => {
+        if (runId !== activePollRunId) return;
+        fallbackCopyOnHttpFailure(command, '服务未启动(已复制)');
+      });
   }
 
   function handleButtonClick(event) {
@@ -338,24 +559,29 @@
     const targetUrl = getTargetUrl(config.cleanUrl);
     const command = buildCommand(targetUrl, config);
 
+    if (config.httpEnabled) {
+      handleHttpDownload(targetUrl, command, config);
+      return;
+    }
+
     try {
       const copyResult = copyToClipboardSync(command);
       const triggered = triggerLocalProtocol(targetUrl, config);
       if (copyResult && typeof copyResult.then === 'function') {
         copyResult
           .then(() => {
-            setButtonFeedback(triggered ? '已复制并唤起' : '已复制', 'is-success');
+            setButtonState(triggered ? '已复制并唤起' : '已复制', 'is-success', 2000);
           })
           .catch((err) => {
             console.error('[B站视频下载按钮]', err);
-            setButtonFeedback('复制失败', 'is-error');
+            setButtonState('复制失败', 'is-error', 2000);
           });
       } else {
-        setButtonFeedback(triggered ? '已复制并唤起' : '已复制', 'is-success');
+        setButtonState(triggered ? '已复制并唤起' : '已复制', 'is-success', 2000);
       }
     } catch (err) {
       console.error('[B站视频下载按钮]', err);
-      setButtonFeedback('复制失败', 'is-error');
+      setButtonState('复制失败', 'is-error', 2000);
     }
   }
 
@@ -403,6 +629,10 @@
   }
 
   function scheduleMount() {
+    if (window.location.href !== lastKnownHref) {
+      lastKnownHref = window.location.href;
+      stopPolling(true);
+    }
     if (mountTimer) return;
     mountTimer = setTimeout(() => {
       mountTimer = null;
@@ -436,7 +666,7 @@
     if (!target || typeof MutationObserver !== 'function') return;
 
     const observer = new MutationObserver(() => {
-      if (!document.getElementById(WRAP_ID)) {
+      if (window.location.href !== lastKnownHref || !document.getElementById(WRAP_ID)) {
         scheduleMount();
       }
     });
@@ -472,6 +702,70 @@
       const id = GM_registerMenuCommand(title, handler);
       if (id !== undefined) menuIds.push(id);
     };
+
+    addMenu(`本地 HTTP 服务推送：${config.httpEnabled ? '已开启' : '已关闭'}`, () => {
+      const current = loadConfig();
+      current.httpEnabled = !current.httpEnabled;
+      saveConfig(current);
+      registerMenus();
+      refreshButtonTooltip();
+    });
+
+    addMenu(
+      `配置本地服务地址与 Token (${config.httpToken ? '已填Token' : '未填Token'})`,
+      () => {
+        const current = loadConfig();
+        const nextEndpoint = window.prompt(
+          '请输入本地服务地址（仅支持 http://127.0.0.1[:端口] 或 http://localhost[:端口]）：',
+          current.httpEndpoint
+        );
+        if (nextEndpoint === null) return;
+
+        const normalizedEndpoint = normalizeHttpEndpoint(nextEndpoint);
+        if (!isValidHttpEndpoint(normalizedEndpoint)) {
+          window.alert('服务地址无效！仅支持 http://127.0.0.1:19876 或 http://localhost:端口');
+          return;
+        }
+
+        const nextToken = window.prompt(
+          '请输入本地服务鉴权 Token（在 ~/.config/bili-dlv-server/config.json 中查看）：',
+          current.httpToken
+        );
+        if (nextToken === null) return;
+
+        current.httpEndpoint = normalizedEndpoint;
+        current.httpToken = nextToken.trim();
+        saveConfig(current);
+        registerMenus();
+        refreshButtonTooltip();
+
+        gmRequestJson({
+          method: 'GET',
+          url: `${current.httpEndpoint}/health`,
+          timeout: 4000
+        })
+          .then(({ status, data }) => {
+            if (status === 200 && data && data.ok) {
+              window.alert(
+                `连接本地服务成功！版本 ${data.version || ''}（yt-dlp: ${data.yt_dlp ? '就绪' : '未找到'}，ffmpeg: ${data.ffmpeg ? '就绪' : '未找到'}）`
+              );
+            } else {
+              window.alert(`本地服务返回异常状态（HTTP ${status}）`);
+            }
+          })
+          .catch(() => {
+            window.alert('配置已保存，但暂未检测到本地服务运行。请先启动 bili-dlv-server。');
+          });
+      }
+    );
+
+    addMenu(`连带下载 CC 字幕：${config.downloadSubtitles ? '已开启' : '已关闭'}`, () => {
+      const current = loadConfig();
+      current.downloadSubtitles = !current.downloadSubtitles;
+      saveConfig(current);
+      registerMenus();
+      refreshButtonTooltip();
+    });
 
     addMenu(`命令模板：${activeLabel}`, () => {
       const current = loadConfig();
