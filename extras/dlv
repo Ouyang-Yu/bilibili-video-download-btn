@@ -44,4 +44,23 @@ if [[ -n "$COOKIES_BROWSER" ]]; then
   ARGS+=(--cookies-from-browser "$COOKIES_BROWSER")
 fi
 
-exec "$YT_DLP" "${ARGS[@]}" "$@"
+# 规范化传入链接：修复浏览器自定义协议可能剥离的冒号（https// -> https://）及裸域名
+NORMALIZED_ARGS=()
+for arg in "$@"; do
+  case "$arg" in
+    https//*)
+      NORMALIZED_ARGS+=("https://${arg#https//}")
+      ;;
+    http//*)
+      NORMALIZED_ARGS+=("http://${arg#http//}")
+      ;;
+    www.bilibili.com/*|bilibili.com/*)
+      NORMALIZED_ARGS+=("https://${arg}")
+      ;;
+    *)
+      NORMALIZED_ARGS+=("$arg")
+      ;;
+  esac
+done
+
+exec "$YT_DLP" "${ARGS[@]}" "${NORMALIZED_ARGS[@]}"

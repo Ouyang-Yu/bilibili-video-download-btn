@@ -177,14 +177,13 @@
     return `${template.trim()} "${safeUrl}"`;
   }
 
-  async function copyToClipboard(text) {
+  function copyToClipboardSync(text) {
     if (typeof GM_setClipboard === 'function') {
       GM_setClipboard(text, 'text');
-      return;
+      return true;
     }
     if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
-      await navigator.clipboard.writeText(text);
-      return;
+      return navigator.clipboard.writeText(text);
     }
     const textarea = document.createElement('textarea');
     textarea.value = text;
@@ -195,6 +194,11 @@
     textarea.select();
     document.execCommand('copy');
     document.body.removeChild(textarea);
+    return true;
+  }
+
+  function stripSchemeForProtocol(url) {
+    return String(url).replace(/^https?:\/\//i, '');
   }
 
   function triggerLocalProtocol(url, config) {
@@ -203,15 +207,16 @@
     if (!isValidProtocolScheme(scheme)) return false;
 
     const anchor = document.createElement('a');
-    anchor.href = `${scheme}${url}`;
-    anchor.style.display = 'none';
+    anchor.href = `${scheme}${stripSchemeForProtocol(url)}`;
+    anchor.style.cssText =
+      'position:fixed;left:-9999px;top:-9999px;width:1px;height:1px;opacity:0;pointer-events:none;';
     document.body.appendChild(anchor);
     anchor.click();
     setTimeout(() => {
       if (anchor.parentNode) {
         anchor.parentNode.removeChild(anchor);
       }
-    }, 300);
+    }, 500);
     return true;
   }
 
@@ -226,6 +231,9 @@
         display: inline-flex;
         align-items: center;
         gap: 6px;
+        width: auto;
+        min-width: 56px;
+        white-space: nowrap;
         cursor: pointer;
         user-select: none;
         color: var(--text2, #61666d);
@@ -321,15 +329,30 @@
     }, 2000);
   }
 
-  async function handleButtonClick() {
+  function handleButtonClick(event) {
+    if (event) {
+      event.preventDefault();
+      event.stopPropagation();
+    }
     const config = loadConfig();
     const targetUrl = getTargetUrl(config.cleanUrl);
     const command = buildCommand(targetUrl, config);
 
     try {
-      await copyToClipboard(command);
+      const copyResult = copyToClipboardSync(command);
       const triggered = triggerLocalProtocol(targetUrl, config);
-      setButtonFeedback(triggered ? '已复制并唤起' : '已复制', 'is-success');
+      if (copyResult && typeof copyResult.then === 'function') {
+        copyResult
+          .then(() => {
+            setButtonFeedback(triggered ? '已复制并唤起' : '已复制', 'is-success');
+          })
+          .catch((err) => {
+            console.error('[B站视频下载按钮]', err);
+            setButtonFeedback('复制失败', 'is-error');
+          });
+      } else {
+        setButtonFeedback(triggered ? '已复制并唤起' : '已复制', 'is-success');
+      }
     } catch (err) {
       console.error('[B站视频下载按钮]', err);
       setButtonFeedback('复制失败', 'is-error');

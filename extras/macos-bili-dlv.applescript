@@ -28,8 +28,12 @@ on open location this_URL
 	end if
 	set AppleScript's text item delimiters to ""
 
-	-- 兼容无协议头的简写格式
-	if target_url does not start with "http://" and target_url does not start with "https://" then
+	-- 兼容浏览器剥离内层冒号（https// -> https://）及无协议头的简写格式
+	if target_url starts with "https//" then
+		set target_url to "https://" & text 8 thru -1 of target_url
+	else if target_url starts with "http//" then
+		set target_url to "http://" & text 7 thru -1 of target_url
+	else if target_url does not start with "http://" and target_url does not start with "https://" then
 		set target_url to "https://" & target_url
 	end if
 
