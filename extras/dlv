@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# dlv - 使用 yt-dlp 一键下载视频到指定目录
+# 可通过环境变量覆盖默认配置：
+#   DLV_OUTPUT_DIR       输出目录（默认：~/Movies）
+#   DLV_COOKIES_BROWSER  读取 Cookies 的浏览器（例如 chrome、edge、firefox；留空则不使用）
+
+PRIMARY_DIR="${DLV_OUTPUT_DIR:-$HOME/Movies}"
+COOKIES_BROWSER="${DLV_COOKIES_BROWSER:-}"
+
+usage() {
+  cat <<'EOF'
+用法: dlv [yt-dlp 选项] <视频链接>
+
+环境变量:
+  DLV_OUTPUT_DIR       输出目录（默认: ~/Movies）
+  DLV_COOKIES_BROWSER  自动读取指定浏览器的 Cookies（如 chrome / firefox，默认关闭）
+
+示例:
+  dlv "https://www.bilibili.com/video/BV1xx411c7mD"
+  DLV_COOKIES_BROWSER=chrome dlv "https://www.bilibili.com/video/BV1xx411c7mD?p=2"
+EOF
+}
+
+if [[ "${1:-}" == "-h" || "${1:-}" == "--help" || $# -eq 0 ]]; then
+  usage
+  exit 0
+fi
+
+mkdir -p "$PRIMARY_DIR"
+
+if [[ -x "$HOME/.local/bin/yt-dlp" ]]; then
+  YT_DLP="$HOME/.local/bin/yt-dlp"
+elif command -v yt-dlp >/dev/null 2>&1; then
+  YT_DLP="$(command -v yt-dlp)"
+else
+  echo "错误: 未找到 yt-dlp，请先安装 yt-dlp（例如 brew install yt-dlp 或 pipx install yt-dlp）" >&2
+  exit 1
+fi
+
+ARGS=(-P "$PRIMARY_DIR")
+if [[ -n "$COOKIES_BROWSER" ]]; then
+  ARGS+=(--cookies-from-browser "$COOKIES_BROWSER")
+fi
+
+exec "$YT_DLP" "${ARGS[@]}" "$@"

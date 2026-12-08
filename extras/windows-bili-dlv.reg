@@ -1,0 +1,13 @@
+Windows Registry Editor Version 5.00
+
+; 注册 bili-dlv:// 自定义协议（请将下方路径替换为你实际存放 windows-bili-dlv.bat 的绝对路径，注意双反斜杠）
+[HKEY_CURRENT_USER\Software\Classes\bili-dlv]
+@="URL:Bilibili Download Protocol"
+"URL Protocol"=""
+
+[HKEY_CURRENT_USER\Software\Classes\bili-dlv\shell]
+
+[HKEY_CURRENT_USER\Software\Classes\bili-dlv\shell\open]
+
+[HKEY_CURRENT_USER\Software\Classes\bili-dlv\shell\open\command]
+@="\"C:\\Tools\\bili-dlv\\windows-bili-dlv.bat\" \"%1\""
